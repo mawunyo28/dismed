@@ -4,7 +4,7 @@ import { useState, useTransition } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Activity, Mail, Lock, User, Eye, EyeOff, AlertCircle, CheckCircle, Loader2 } from 'lucide-react'
-import { createClient } from '@/lib/supabase/client'
+import { createClient } from '@/lib/db/client'
 import { cn } from '@/lib/utils'
 
 // ── Password strength ────────────────────────────────────────────────────────
@@ -58,11 +58,7 @@ export default function SignupPage() {
       const { error: authError } = await supabase.auth.signUp({
         email,
         password,
-        options: {
-          data: { full_name: name.trim() },
-          // After email verification the user lands on device linking.
-          emailRedirectTo: `${location.origin}/devices`,
-        },
+        options: { data: { full_name: name.trim() } },
       })
 
       if (authError) {
@@ -70,8 +66,10 @@ export default function SignupPage() {
         return
       }
 
-      // Show the "check your email" screen
+      // Signed in straight away — go link a dispenser.
       setDone(true)
+      router.push('/devices')
+      router.refresh()
     })
   }
 
@@ -85,22 +83,11 @@ export default function SignupPage() {
               <CheckCircle className="size-8 text-green-600" />
             </div>
             <div>
-              <h2 className="text-2xl font-bold">Check your inbox</h2>
+              <h2 className="text-2xl font-bold">Account created</h2>
               <p className="mt-2 text-sm text-muted-foreground">
-                We sent a confirmation link to <strong>{email}</strong>. Click it to verify your
-                account — you'll be taken straight to device linking.
+                Taking you to device linking…
               </p>
             </div>
-            <p className="text-xs text-muted-foreground">
-              Didn't get it? Check your spam folder, or{' '}
-              <button
-                  className="underline underline-offset-4 hover:text-foreground transition-colors"
-                  onClick={() => setDone(false)}
-              >
-                try again
-              </button>
-              .
-            </p>
           </div>
         </div>
     )
@@ -124,14 +111,14 @@ export default function SignupPage() {
               Set up in<br />three steps.
             </h1>
             <p className="text-background/70 text-lg max-w-sm leading-relaxed">
-              Create your account, verify your email, then link your ESP32 dispenser. You'll be dispensing in minutes.
+              Create your account, link your ESP32 dispenser, then load your compartments. You'll be dispensing in minutes.
             </p>
 
             <ol className="space-y-4 pt-4">
               {[
                 'Create your account',
-                'Verify your email',
-                'Link your dispenser & configure compartments',
+                'Link your dispenser',
+                'Configure your compartments',
               ].map((step, i) => (
                   <li key={step} className="flex items-center gap-3">
                     <div className="flex size-6 shrink-0 items-center justify-center rounded-full bg-background/20 text-xs font-bold text-background">

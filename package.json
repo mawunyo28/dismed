@@ -6,11 +6,13 @@
 		"dev": "next dev",
 		"build": "next build",
 		"start": "next start",
-		"lint": "eslint ."
+		"lint": "eslint .",
+		"db:setup": "node scripts/db-setup.mjs"
 	},
 	"dependencies": {
 		"@google/genai": "^2.6.0",
 		"@hookform/resolvers": "^3.10.0",
+		"@neondatabase/serverless": "^1.2.2",
 		"@radix-ui/react-accordion": "1.2.12",
 		"@radix-ui/react-alert-dialog": "1.1.15",
 		"@radix-ui/react-aspect-ratio": "1.1.8",
@@ -38,8 +40,6 @@
 		"@radix-ui/react-toggle": "1.1.10",
 		"@radix-ui/react-toggle-group": "1.1.11",
 		"@radix-ui/react-tooltip": "1.2.8",
-		"@supabase/ssr": "^0.10.3",
-		"@supabase/supabase-js": "^2.106.0",
 		"@vercel/analytics": "1.6.1",
 		"autoprefixer": "^10.5.0",
 		"class-variance-authority": "^0.7.1",
@@ -57,6 +57,7 @@
 		"react-hook-form": "^7.76.0",
 		"react-resizable-panels": "^2.1.9",
 		"recharts": "2.15.0",
+		"server-only": "0.0.1",
 		"sonner": "^1.7.4",
 		"tailwind-merge": "^3.6.0",
 		"vaul": "^1.1.2",

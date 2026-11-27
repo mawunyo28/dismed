@@ -1,46 +1,16 @@
-import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
-
-const supabase = createClient(
-	process.env.NEXT_PUBLIC_SUPABASE_URL!,
-	process.env.SUPABASE_SERVICE_ROLE_KEY!,
-);
+import { NextRequest, NextResponse } from "next/server"
+import { getSql } from "@/lib/db/sql"
+import { readBody } from "@/lib/devices/device-auth"
 
 export async function POST(req: NextRequest) {
-	const contentType = req.headers.get("content-type") ?? "";
+  const body = await readBody(req)
+  const deviceKey = req.headers.get("x-device-key") ?? body.device_key ?? body.key
+  if (!deviceKey) return NextResponse.json({ error: "device_key required" }, { status: 401 })
 
-	let device_key: string | null = null;
+  const rows = await getSql()`
+    update devices set last_seen_at = now(), is_online = true
+    where device_key = ${deviceKey} returning id`
+  if (!rows.length) return NextResponse.json({ error: "Unknown device" }, { status: 403 })
 
-	if (contentType.includes("application/json")) {
-		const body = await req.json().catch(() => ({}));
-		device_key = body.device_key ?? body.key;
-	} else {
-		const text = await req.text();
-		const params = new URLSearchParams(text);
-		device_key = params.get("device_key") ?? params.get("key");
-	}
-
-	if (!device_key) {
-		return NextResponse.json({ error: "device_key required" }, { status: 401 });
-	}
-
-	const { data: device, error } = await supabase
-		.from("devices")
-		.select("id")
-		.eq("device_key", device_key)
-		.single();
-
-	if (error || !device) {
-		return NextResponse.json({ error: "Unknown device" }, { status: 403 });
-	}
-
-	await supabase
-		.from("devices")
-		.update({
-			last_seen_at: new Date().toISOString(),
-			is_online: true,
-		})
-		.eq("id", device.id);
-
-	return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true, device_id: rows[0].id })
 }

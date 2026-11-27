@@ -1,101 +1,44 @@
-// app/api/devices/commands/route.ts
-import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { NextRequest, NextResponse } from "next/server"
+import { getSql } from "@/lib/db/sql"
+import { findDevice, readBody } from "@/lib/devices/device-auth"
 
-const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!,
-);
+const text = (body: string, status = 200) =>
+  new NextResponse(body, { status, headers: { "Content-Type": "text/plain" } })
 
-// GET — ESP32 polls for pending manual dispense commands
+// GET — ESP32 polls for pending manual dispense commands.
 // Returns plain text "none" or "slot:N:command_uuid"
 export async function GET(req: NextRequest) {
-    const device_key =
-        req.headers.get("x-device-key") ?? req.nextUrl.searchParams.get("key");
+  const deviceKey = req.headers.get("x-device-key") ?? req.nextUrl.searchParams.get("key")
+  if (!deviceKey) return text("error:no_key", 401)
 
-    if (!device_key) {
-        return new NextResponse("error:no_key", { status: 401 });
-    }
+  const device = await findDevice(deviceKey)
+  if (!device) return text("error:unknown_device", 403)
 
-    const { data: device } = await supabase
-        .from("devices")
-        .select("id")
-        .eq("device_key", device_key)
-        .single();
+  const rows = await getSql()`
+    select id, slot from dispense_commands
+    where device_id = ${device.id} and status = 'pending'
+    order by created_at limit 1`
 
-    if (!device) {
-        return new NextResponse("error:unknown_device", { status: 403 });
-    }
-
-    const { data: command } = await supabase
-        .from("dispense_commands")
-        .select("id, slot")
-        .eq("device_id", device.id)
-        .eq("status", "pending")
-        .order("created_at")
-        .limit(1)
-        .single();
-
-    if (!command) {
-        return new NextResponse("none", {
-            headers: { "Content-Type": "text/plain" },
-        });
-    }
-
-    // "slot:2:command-uuid"
-    return new NextResponse(`slot:${command.slot}:${command.id}`, {
-        headers: { "Content-Type": "text/plain" },
-    });
+  return text(rows.length ? `slot:${rows[0].slot}:${rows[0].id}` : "none")
 }
 
-// POST — ESP32 explicitly marks a command as done
-// In most cases the /dispense route handles this automatically
-// This exists as a fallback if the ESP32 wants to mark it separately
+// POST — ESP32 marks a command as done (fallback; /dispense usually does this).
 export async function POST(req: NextRequest) {
-    const contentType = req.headers.get("content-type") ?? "";
+  const body = await readBody(req)
+  const deviceKey = body.device_key ?? body.key
+  const commandId = body.command_id
+  const result = body.result ?? "done"
 
-    let device_key: string | null = null;
-    let command_id: string | null = null;
-    let result: string;
+  if (!deviceKey || !commandId) {
+    return NextResponse.json({ error: "device_key and command_id required" }, { status: 400 })
+  }
 
-    if (contentType.includes("application/json")) {
-        const body = await req.json();
-        device_key = body.device_key ?? body.key;
-        command_id = body.command_id;
-        result = body.result ?? "done";
-    } else {
-        const text = await req.text();
-        const params = new URLSearchParams(text);
-        device_key = params.get("device_key") ?? params.get("key");
-        command_id = params.get("command_id");
-        result = params.get("result") ?? "done";
-    }
+  const device = await findDevice(deviceKey)
+  if (!device) return NextResponse.json({ error: "Unknown device" }, { status: 403 })
 
-    if (!device_key || !command_id) {
-        return NextResponse.json(
-            { error: "device_key and command_id required" },
-            { status: 400 },
-        );
-    }
+  await getSql()`
+    update dispense_commands set status = ${String(result)}, executed_at = now()
+    where id = ${commandId} and device_id = ${device.id}`
 
-    const { data: device } = await supabase
-        .from("devices")
-        .select("id")
-        .eq("device_key", device_key)
-        .single();
-
-    if (!device) {
-        return NextResponse.json({ error: "Unknown device" }, { status: 403 });
-    }
-
-    await supabase
-        .from("dispense_commands")
-        .update({
-            status: result,
-            executed_at: new Date().toISOString(),
-        })
-        .eq("id", command_id)
-        .eq("device_id", device.id); // scoped to this device for safety
-
-    return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true })
 }
