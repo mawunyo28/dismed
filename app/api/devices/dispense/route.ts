@@ -1,143 +1,68 @@
-// app/api/devices/dispense/route.ts
 import { NextRequest, NextResponse } from "next/server"
-import { createClient } from "@supabase/supabase-js"
+import { getSql } from "@/lib/db/sql"
+import { findDevice, readBody } from "@/lib/devices/device-auth"
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-)
-
+// POST — ESP32 reports a dispense attempt (success / missed / jammed).
 export async function POST(req: NextRequest) {
-  const contentType = req.headers.get("content-type") ?? ""
+  const body = await readBody(req)
+  const deviceKey = body.device_key ?? body.key
+  const slot = Number(body.slot)
+  let compId: string | null = body.comp_id ?? body.compartment_id ?? null
+  const status = String(body.status ?? "success")
+  const triggeredBy = String(body.triggered_by ?? "schedule")
 
-  let device_key: string | null = null
-  let slot: number
-  let comp_id: string | null
-  let status: string
-  let triggered_by: string
+  if (!deviceKey) return NextResponse.json({ error: "device_key required" }, { status: 401 })
+  if (!slot || !status) return NextResponse.json({ error: "slot and status required" }, { status: 400 })
 
-  if (contentType.includes("application/json")) {
-    const body = await req.json()
-    device_key   = body.device_key ?? body.key
-    slot         = Number(body.slot)
-    comp_id      = body.comp_id ?? body.compartment_id ?? null
-    status       = body.status ?? "success"
-    triggered_by = body.triggered_by ?? "schedule"
-  } else {
-    const text   = await req.text()
-    const params = new URLSearchParams(text)
-    device_key   = params.get("device_key") ?? params.get("key")
-    slot         = Number(params.get("slot"))
-    comp_id      = params.get("comp_id") ?? params.get("compartment_id") ?? null
-    status       = params.get("status") ?? "success"
-    triggered_by = params.get("triggered_by") ?? "schedule"
+  const device = await findDevice(deviceKey)
+  if (!device) return NextResponse.json({ error: "Unknown device" }, { status: 403 })
+
+  const sql = getSql()
+
+  // Resolve the compartment from the slot (or verify the one supplied belongs to this device).
+  const [comp] = compId
+    ? await sql`select id, medication_name from compartments where id = ${compId} and device_id = ${device.id}`
+    : await sql`select id, medication_name from compartments where device_id = ${device.id} and slot = ${slot}`
+  compId = comp?.id ?? null
+  const med = comp?.medication_name as string | null | undefined
+
+  await sql`
+    insert into dispense_events (device_id, compartment_id, slot, status, triggered_by, dispensed_at)
+    values (${device.id}, ${compId}, ${slot}, ${status}, ${triggeredBy}, now())`
+
+  if (triggeredBy === "manual") {
+    await sql`
+      update dispense_commands set status = 'done', executed_at = now()
+      where device_id = ${device.id} and slot = ${slot} and status = 'pending'`
   }
 
-  if (!device_key) {
-    return NextResponse.json({ error: "device_key required" }, { status: 401 })
+  if (status === "missed" || status === "jammed") {
+    const forMed = med ? ` for ${med}` : ""
+    const isJam = status === "jammed"
+    await sql`
+      insert into notifications (owner_id, title, body, category) values (
+        ${device.owner_id},
+        ${isJam ? `Dispenser Jammed: Slot ${slot}` : `Missed Dose: Slot ${slot}`},
+        ${isJam
+          ? `The dispenser jammed in slot ${slot}${forMed}. Check the device.`
+          : `The scheduled dose in slot ${slot}${forMed} was not dispensed.`},
+        ${isJam ? "jammed" : "missed_dose"})`
   }
 
-  if (!slot || !status) {
-    return NextResponse.json({ error: "slot and status required" }, { status: 400 })
-  }
+  if (status === "success" && compId) {
+    const [updated] = await sql`
+      update compartments set pill_count = pill_count - 1, updated_at = now()
+      where id = ${compId} and pill_count > 0
+      returning pill_count`
 
-  const { data: device } = await supabase
-    .from("devices")
-    .select("id, owner_id")
-    .eq("device_key", device_key)
-    .single()
-
-  if (!device) {
-    return NextResponse.json({ error: "Unknown device" }, { status: 403 })
-  }
-
-  // Resolve compartment_id from slot if not provided
-  if (!comp_id) {
-    const { data: comp } = await supabase
-      .from("compartments")
-      .select("id")
-      .eq("device_id", device.id)
-      .eq("slot", slot)
-      .single()
-    comp_id = comp?.id ?? null
-  }
-
-  // Insert dispense event
-  await supabase.from("dispense_events").insert({
-    device_id:      device.id,
-    compartment_id: comp_id,
-    slot,
-    status,
-    triggered_by,
-    dispensed_at:   new Date().toISOString(),
-  })
-
-  // Mark dispense_commands as done if manual
-  if (triggered_by === "manual") {
-    await supabase
-      .from("dispense_commands")
-      .update({
-        status:      "done",
-        executed_at: new Date().toISOString(),
-      })
-      .eq("device_id", device.id)
-      .eq("slot", slot)
-      .eq("status", "pending")
-  }
-
-  // Notifications for missed or jammed
-  if (["missed", "jammed"].includes(status)) {
-    const { data: comp } = await supabase
-      .from("compartments")
-      .select("medication_name")
-      .eq("device_id", device.id)
-      .eq("slot", slot)
-      .single()
-
-    const med     = comp?.medication_name ? ` for ${comp.medication_name}` : ""
-    const isJam   = status === "jammed"
-
-    await supabase.from("notifications").insert({
-      owner_id: device.owner_id,
-      title:    isJam
-        ? `Dispenser Jammed: Slot ${slot}`
-        : `Missed Dose: Slot ${slot}`,
-      body:     isJam
-        ? `The dispenser jammed in slot ${slot}${med}. Check the device.`
-        : `The scheduled dose in slot ${slot}${med} was not dispensed.`,
-      category: isJam ? "jammed" : "missed_dose",
-    })
-  }
-
-  // Decrement pill_count on success
-  if (status === "success" && comp_id) {
-    const { data: comp } = await supabase
-      .from("compartments")
-      .select("id, pill_count, medication_name")
-      .eq("id", comp_id)
-      .single()
-
-    if (comp && comp.pill_count > 0) {
-      const newCount = comp.pill_count - 1
-
-      await supabase
-        .from("compartments")
-        .update({
-          pill_count:  newCount,
-          updated_at:  new Date().toISOString(),
-        })
-        .eq("id", comp.id)
-
-      // Low stock notification
-      if (newCount < 5) {
-        const med = comp.medication_name ? ` (${comp.medication_name})` : ""
-        await supabase.from("notifications").insert({
-          owner_id: device.owner_id,
-          title:    `Low Stock: Slot ${slot}`,
-          body:     `Slot ${slot}${med} has fewer than 5 pills remaining.`,
-          category: "low_stock",
-        })
-      }
+    if (updated && updated.pill_count < 5) {
+      const withMed = med ? ` (${med})` : ""
+      await sql`
+        insert into notifications (owner_id, title, body, category) values (
+          ${device.owner_id},
+          ${`Low Stock: Slot ${slot}`},
+          ${`Slot ${slot}${withMed} has fewer than 5 pills remaining.`},
+          'low_stock')`
     }
   }
 

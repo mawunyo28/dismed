@@ -1,58 +1,25 @@
-// app/api/devices/schedule/route.ts
 import { NextRequest, NextResponse } from "next/server"
-import { createClient } from "@supabase/supabase-js"
+import { getSql } from "@/lib/db/sql"
+import { findDevice } from "@/lib/devices/device-auth"
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-)
+const text = (body: string, status = 200) =>
+  new NextResponse(body, { status, headers: { "Content-Type": "text/plain" } })
 
+// GET — ESP32 fetches active schedules.
+// CSV lines: HH:MM,slot,schedule_uuid,compartment_uuid,pills_per_dose
 export async function GET(req: NextRequest) {
-  const device_key =
-    req.headers.get("x-device-key") ??
-    req.nextUrl.searchParams.get("key")
+  const deviceKey = req.headers.get("x-device-key") ?? req.nextUrl.searchParams.get("key")
+  if (!deviceKey) return text("error:no_key", 401)
 
-  if (!device_key) {
-    return new NextResponse("error:no_key", { status: 401 })
-  }
+  const device = await findDevice(deviceKey)
+  if (!device) return text("error:unknown_device", 403)
 
-  const { data: device } = await supabase
-    .from("devices")
-    .select("id")
-    .eq("device_key", device_key)
-    .single()
+  const rows = await getSql()`
+    select s.id, to_char(s.dispense_time, 'HH24:MI') as time, s.compartment_id,
+           coalesce(s.pills_per_dose, 1) as pills, coalesce(c.slot, 1) as slot
+    from schedules s left join compartments c on c.id = s.compartment_id
+    where s.device_id = ${device.id} and s.active
+    order by s.dispense_time`
 
-  if (!device) {
-    return new NextResponse("error:unknown_device", { status: 403 })
-  }
-
-  const { data: schedules } = await supabase
-    .from("schedules")
-    .select(`
-      id,
-      dispense_time,
-      compartment_id,
-      pills_per_dose,
-      compartments ( slot )
-    `)
-    .eq("device_id", device.id)
-    .eq("active", true)
-
-  if (!schedules || schedules.length === 0) {
-    return new NextResponse("", {
-      headers: { "Content-Type": "text/plain" },
-    })
-  }
-
-  // CSV format: HH:MM,slot,schedule_uuid,compartment_uuid,pills_per_dose
-  const lines = schedules.map((s: any) => {
-    const time  = s.dispense_time.substring(0, 5)          // "HH:MM"
-    const slot  = s.compartments?.slot ?? 1
-    const pills = s.pills_per_dose ?? 1
-    return `${time},${slot},${s.id},${s.compartment_id},${pills}`
-  })
-
-  return new NextResponse(lines.join("\n"), {
-    headers: { "Content-Type": "text/plain" },
-  })
+  return text(rows.map((s) => `${s.time},${s.slot},${s.id},${s.compartment_id},${s.pills}`).join("\n"))
 }

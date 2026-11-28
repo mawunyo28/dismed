@@ -7,7 +7,7 @@ import {
     Copy, RefreshCw, AlertTriangle, Loader2, ArrowRight,
 } from "lucide-react"
 import { toast } from "sonner"
-import { createClient } from "@/lib/supabase/client"
+import { createClient } from "@/lib/db/client"
 import { cn } from "@/lib/utils"
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────

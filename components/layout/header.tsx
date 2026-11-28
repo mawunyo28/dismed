@@ -2,6 +2,8 @@
 
 import { Bell, AlertCircle, Search } from "lucide-react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
+import { createClient } from "@/lib/db/client"
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
@@ -30,6 +32,7 @@ interface HeaderProps {
 }
 
 export function Header({ breadcrumbs }: HeaderProps) {
+  const router = useRouter()
   return (
     <header className="sticky top-0 z-50 flex h-14 items-center gap-4 border-b bg-background px-4">
       <SidebarTrigger className="-ml-2" />
@@ -111,8 +114,15 @@ export function Header({ breadcrumbs }: HeaderProps) {
               </DropdownMenuItem>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuItem asChild className="text-destructive">
-              <Link href="/login">Log out</Link>
+            <DropdownMenuItem
+              className="text-destructive"
+              onSelect={async () => {
+                await createClient().auth.signOut()
+                router.push("/login")
+                router.refresh()
+              }}
+            >
+              Log out
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
